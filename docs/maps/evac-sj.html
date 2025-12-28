@@ -1,0 +1,148 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Evacuation Flow Readiness Map of San Jose</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    .legend { background: #fff; padding: 8px 10px; line-height: 1.2; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+    .legend i { width: 14px; height: 14px; float: left; margin-right: 6px; opacity: .9; }
+
+    /* Title banner */
+    .map-title{
+      position:absolute; top:10px; left:50%; transform:translateX(-50%);
+      background:rgba(255,255,255,.95);
+      padding:8px 12px; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,.25);
+      font-weight:600; z-index:1000; pointer-events:none; text-align:center;
+      font-size:clamp(14px, 2vw, 18px);
+    }
+    .map-title small{ display:block; margin-top:2px; color:#555; font-weight:400; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+
+<!-- Title banner -->
+<div class="map-title">
+  Evacuation Flow Readiness Map of San Jose
+  <small>Percent of time at 30–35 mph &amp; speed regime</small>
+</div>
+
+<script>
+  // ---------- Base map ----------
+  const map = L.map('map').setView([37.33, -121.89], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap'
+  }).addTo(map);
+
+  // Layer control (top-right)
+  const layerControl = L.control.layers(null, {}, { collapsed: false, position: 'topright' }).addTo(map);
+
+  // ---------- Layer 1: Percent of time at 30–35 mph ----------
+  const pctBreaks = [16.1, 34.9, 59.5, 100.0];  // quantiles (top is 100)
+  function pctColor(v){
+    return v >= pctBreaks[3] ? '#084081' :  // include exactly 100% in the top class
+           v >  pctBreaks[2] ? '#0868ac' :
+           v >  pctBreaks[1] ? '#2b8cbe' :
+           v >  pctBreaks[0] ? '#4eb3d3' :
+                               '#7bccc4';
+  }
+  function stylePct(f){
+    return {
+      weight: 0.3, color: '#666', opacity: 0.6,
+      fillOpacity: 0.65, fillColor: pctColor(f.properties.pct)
+    };
+  }
+
+  let pctLayer;
+  fetch('../data/evac/cell_30_35.geojson')
+    .then(r => r.json())
+    .then(gj => {
+      pctLayer = L.geoJSON(gj, {
+        style: stylePct,
+        onEachFeature: (f, l) => l.bindTooltip(
+          `${f.properties.name}<br>${f.properties.pct}% — Percent of time at 30–35 mph`
+        )
+      }).addTo(map);
+      map.fitBounds(pctLayer.getBounds());
+      layerControl.addOverlay(pctLayer, 'Percent of time at 30–35 mph');
+    });
+
+  // Legend for the percent layer (no double-counting 100%)
+  const pctLegend = L.control({ position: 'bottomright' });
+  pctLegend.onAdd = function(){
+    const div = L.DomUtil.create('div', 'legend');
+    let html = '<strong>Percent of time at 30–35 mph</strong><br>';
+
+    const stops = [0].concat(pctBreaks); // e.g., [0, 16.1, 34.9, 59.5, 100.0]
+    for (let i = 0; i < stops.length; i++) {
+      const from = stops[i];
+      const to   = stops[i+1];
+
+      // color swatch uses a representative value within the bin
+      const swatchVal = (to === undefined) ? 100 : (from + 1e-4);
+
+      // Clean labels: last bin is exactly 100%; previous bin is "…–<100%"
+      let label;
+      if (to === undefined) {
+        label = '100%';
+      } else if (to >= 100) {
+        label = `${from.toFixed(1)}&ndash;&lt;100%`;
+      } else {
+        label = `${from.toFixed(1)}&ndash;${to.toFixed(1)}%`;
+      }
+
+      html += `<i style="background:${pctColor(swatchVal)}"></i> ${label}<br>`;
+    }
+    div.innerHTML = html;
+    return div;
+  };
+  pctLegend.addTo(map);
+
+  // ---------- Layer 2: Evac speed regime (categorical FAST/SLOW/OPTIMAL) ----------
+  const regimeColors = { slow:'#d7301f', optimal:'#238b45', fast:'#2b8cbe', no_data:'#bdbdbd' };
+  function styleRegime(f){
+    const r = f.properties.regime || 'no_data';
+    return {
+      weight: 0.3, color: '#666', opacity: 0.6,
+      fillOpacity: 0.65, fillColor: regimeColors[r]
+    };
+  }
+
+  let regimeLayer;
+  fetch('../data/evac/cell_regime.geojson')
+    .then(r => r.json())
+    .then(gj => {
+      regimeLayer = L.geoJSON(gj, {
+        style: styleRegime,
+        onEachFeature: (f, l) => {
+          const p = f.properties;
+          l.bindTooltip(
+            `${p.name}<br>${p.regime} (${(p.pct_dom ?? 0).toFixed(1)}%)<br>` +
+            `&lt;25: ${p.pct_lt25 ?? 0}% • 30–35: ${p.pct_30_35 ?? 0}% • &gt;45: ${p.pct_gt45 ?? 0}%`
+          );
+        }
+      });
+      layerControl.addOverlay(regimeLayer, 'Evac speed regime (fast/slow/optimal)');
+    });
+
+  // Regime legend
+  const regLegend = L.control({ position: 'bottomleft' });
+  regLegend.onAdd = function(){
+    const div = L.DomUtil.create('div', 'legend');
+    div.innerHTML =
+      '<strong>Evacuation speed regime</strong><br>' +
+      `<i style="background:${regimeColors.optimal}"></i> optimal (mostly 30–35)<br>` +
+      `<i style="background:${regimeColors.slow}"></i> slow (mostly &lt;25)<br>` +
+      `<i style="background:${regimeColors.fast}"></i> fast (mostly &gt;45)<br>` +
+      `<i style="background:${regimeColors.no_data}"></i> no data`;
+    return div;
+  };
+  regLegend.addTo(map);
+</script>
+</body>
+</html>
+
